@@ -50,7 +50,7 @@ class MainActivity : Activity() {
         button("Volumen -") { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0); volume() }
         button("Volumen +") { audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, 0); volume() }
         button("Compartir diagnóstico JSON") { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report.toString(2)), "Exportar diagnóstico")) }
-        output = TextView(this).apply { textIsSelectable = true }
+        output = TextView(this).apply { setTextIsSelectable(true) }
         layout.addView(ScrollView(this).apply { addView(output) }, LinearLayout.LayoutParams(-1,0,1f))
         setContentView(layout)
         val filter = IntentFilter(BluetoothDevice.ACTION_UUID)
