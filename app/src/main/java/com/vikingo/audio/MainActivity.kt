@@ -98,6 +98,8 @@ class MainActivity : Activity() {
         }.start()
     }
     private fun activateEq() {
+        report.remove("released")
+        require(!AudioEngineService.running){"Detén el motor persistente para usar EQ manual"}
         releaseAll()
         eq=Equalizer(0,session)
         val e=eq!!
@@ -180,7 +182,7 @@ class MainActivity : Activity() {
         }
         val header=text("VIKINGO / AUDIO",25f).apply { setTypeface(null,Typeface.BOLD); setPadding(dp(18),dp(12),dp(18),dp(2)) }
         root.addView(header)
-        root.addView(text("LAB 0.3.2  •  Service diagnóstico",13f).apply { setTextColor(accent); setPadding(dp(18),0,dp(18),dp(10)) })
+        root.addView(text("LAB 0.4  •  Motor persistente",13f).apply { setTextColor(accent); setPadding(dp(18),0,dp(18),dp(10)) })
         status=text("Listo para pruebas").apply { setPadding(dp(18),dp(4),dp(18),dp(8)); setTextColor(accent) }; root.addView(status)
         page=LinearLayout(this).apply { orientation=1; setPadding(dp(14),dp(4),dp(14),dp(14)) }
         root.addView(ScrollView(this).apply { addView(page) },LinearLayout.LayoutParams(-1,0,1f))
@@ -193,8 +195,11 @@ class MainActivity : Activity() {
         Shizuku.addRequestPermissionResultListener(permissionListener)
         Shizuku.addBinderReceivedListenerSticky(binderListener)
         Shizuku.addBinderDeadListener(deadListener)
+        button(dsp,"Iniciar motor persistente"){require(Shizuku.pingBinder() && Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED){"Autoriza Shizuku primero"};auto=false;releaseAll();probe=null;runCatching{Shizuku.unbindUserService(args,connection,true)};startForegroundService(Intent(this,AudioEngineService::class.java));if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),8)}
+        button(dsp,"Detener motor persistente"){stopService(Intent(this,AudioEngineService::class.java))}
+        button(dsp,"Estado del motor persistente"){report.put("engine",JSONObject(AudioEngineService.snapshot))}
         button(dsp,"Diagnóstico Shizuku"){shizukuReport(); status.text=report.optJSONObject("shizuku").toString() }
-        button(dsp,"Detectar automáticamente con Shizuku"){ shizukuReport(); require(Shizuku.pingBinder()){"Binder no recibido: revisa diagnóstico Shizuku"}; auto=true; if(Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED) Shizuku.bindUserService(args,connection) else Shizuku.requestPermission(3) }
+        button(dsp,"Detectar automáticamente con Shizuku"){ require(!AudioEngineService.running){"Detén el motor persistente primero"}; shizukuReport(); require(Shizuku.pingBinder()){"Binder no recibido: revisa diagnóstico Shizuku"}; auto=true; if(Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED) Shizuku.bindUserService(args,connection) else Shizuku.requestPermission(3) }
         button(dsp,"Detener detección automática"){auto=false}
         handler.post(tick)
         button(dsp,"Aplicar sesión / liberar efectos"){auto=false; val selected=sessionInput.text.toString().toInt(); require(selected>=0); session=selected; activateEq()}
@@ -225,6 +230,6 @@ class MainActivity : Activity() {
         if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,filter,Context.RECEIVER_EXPORTED)else registerReceiver(receiver,filter)
         render()
     }
-    private fun render(){report.put("volume",audio.getStreamVolume(AudioManager.STREAM_MUSIC)).put("maxVolume",audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)).put("dspTests",effects);if(::output.isInitialized)output.text=report.toString(2)}
-    override fun onDestroy(){auto=false;handler.removeCallbacks(tick);Shizuku.removeRequestPermissionResultListener(permissionListener);Shizuku.removeBinderReceivedListener(binderListener);Shizuku.removeBinderDeadListener(deadListener);runCatching { Shizuku.unbindUserService(args,connection,true) };releaseAll();unregisterReceiver(receiver);super.onDestroy()}
+    private fun render(){report.put("engine",JSONObject(AudioEngineService.snapshot));report.put("session",session);report.put("volume",audio.getStreamVolume(AudioManager.STREAM_MUSIC)).put("maxVolume",audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)).put("dspTests",effects);if(::output.isInitialized)output.text=report.toString(2)}
+    override fun onDestroy(){auto=false;handler.removeCallbacks(tick);Shizuku.removeRequestPermissionResultListener(permissionListener);Shizuku.removeBinderReceivedListener(binderListener);Shizuku.removeBinderDeadListener(deadListener);if(!AudioEngineService.running)runCatching { Shizuku.unbindUserService(args,connection,true) };releaseAll();unregisterReceiver(receiver);super.onDestroy()}
 }
