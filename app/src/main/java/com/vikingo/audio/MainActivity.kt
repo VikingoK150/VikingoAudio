@@ -42,6 +42,8 @@ class MainActivity : Activity() {
         j.put("version",runCatching{Shizuku.getVersion()}.getOrNull() ?: -999)
         j.put("uid",runCatching{Shizuku.getUid()}.getOrNull() ?: -999)
         j.put("serviceConnected",probe!=null)
+        j.put("serviceVersion",4)
+        j.put("bindStatus",report.optString("bindStatus","not attempted"))
         report.put("shizuku",j); render()
     }
     private lateinit var sessionInput: EditText
@@ -50,16 +52,27 @@ class MainActivity : Activity() {
     private var scanning = false
     private val handler = Handler(Looper.getMainLooper())
     private val prefs by lazy { getSharedPreferences("eq", MODE_PRIVATE) }
-    private val args by lazy { Shizuku.UserServiceArgs(ComponentName(this, SessionProbe::class.java)).daemon(false).processNameSuffix("probe").version(3) }
+    private val args by lazy { Shizuku.UserServiceArgs(ComponentName(this, SessionProbe::class.java)).daemon(false).debuggable(true).processNameSuffix("probe").version(4) }
     private val connection = object : ServiceConnection {
-        override fun onServiceConnected(n: ComponentName, b: IBinder) { probe=ISessionProbe.Stub.asInterface(b); shizukuReport(); scan() }
-        override fun onServiceDisconnected(n: ComponentName) { probe=null }
+        override fun onServiceConnected(n: ComponentName, b: IBinder) { report.put("bindStatus","connected"); probe=ISessionProbe.Stub.asInterface(b); shizukuReport(); scan() }
+        override fun onServiceDisconnected(n: ComponentName) { probe=null; report.put("bindStatus","disconnected"); shizukuReport() }
+        override fun onBindingDied(n: ComponentName) { report.put("bindStatus","binding died"); shizukuReport() }
+        override fun onNullBinding(n: ComponentName) { report.put("bindStatus","null binding"); shizukuReport() }
     }
     private val permissionListener = Shizuku.OnRequestPermissionResultListener { _, result ->
-        if(result==PackageManager.PERMISSION_GRANTED) runCatching { Shizuku.bindUserService(args,connection) }
+        if(result==PackageManager.PERMISSION_GRANTED) runCatching { bindProbe() }
     }
     private val tick = object : Runnable {
         override fun run() { if(auto) scan(); handler.postDelayed(this,5000) }
+    }
+    private fun bindProbe() {
+        report.put("bindStatus","requesting")
+        try {
+            Shizuku.bindUserService(args,connection)
+            report.put("bindStatus","request returned")
+            handler.postDelayed({ if(probe==null && !isDestroyed) { report.put("bindStatus","timeout: no connection callback"); shizukuReport() } },10000)
+        } catch(e:Exception) { report.put("bindStatus",e.stackTraceToString()); throw e }
+        finally { shizukuReport() }
     }
     private fun scan() {
         val p=probe ?: return
@@ -167,7 +180,7 @@ class MainActivity : Activity() {
         }
         val header=text("VIKINGO / AUDIO",25f).apply { setTypeface(null,Typeface.BOLD); setPadding(dp(18),dp(12),dp(18),dp(2)) }
         root.addView(header)
-        root.addView(text("LAB 0.3.1  •  Shizuku diagnóstico",13f).apply { setTextColor(accent); setPadding(dp(18),0,dp(18),dp(10)) })
+        root.addView(text("LAB 0.3.2  •  Service diagnóstico",13f).apply { setTextColor(accent); setPadding(dp(18),0,dp(18),dp(10)) })
         status=text("Listo para pruebas").apply { setPadding(dp(18),dp(4),dp(18),dp(8)); setTextColor(accent) }; root.addView(status)
         page=LinearLayout(this).apply { orientation=1; setPadding(dp(14),dp(4),dp(14),dp(14)) }
         root.addView(ScrollView(this).apply { addView(page) },LinearLayout.LayoutParams(-1,0,1f))
