@@ -1,0 +1,88 @@
+package com.vikingo.audio
+
+import android.app.*
+import android.content.*
+import android.content.pm.PackageManager
+import android.media.audiofx.Equalizer
+import android.os.*
+import org.json.*
+import rikka.shizuku.Shizuku
+
+class AudioEngineService : Service() {
+    companion object {
+        @Volatile var snapshot = "{}"
+        @Volatile var running = false
+    }
+    private val handler = Handler(Looper.getMainLooper())
+    private var probe: ISessionProbe? = null
+    private var eq: Equalizer? = null
+    private var session = 0
+    private var busy = false
+    private var lastBind = 0L
+    private var active = false
+    private val prefs by lazy { getSharedPreferences("eq", MODE_PRIVATE) }
+    private val args by lazy { Shizuku.UserServiceArgs(ComponentName(this,SessionProbe::class.java)).daemon(false).processNameSuffix("engine").version(5) }
+    private val connection = object: ServiceConnection {
+        override fun onServiceConnected(n: ComponentName,b: IBinder) { probe=ISessionProbe.Stub.asInterface(b); scan() }
+        override fun onServiceDisconnected(n: ComponentName) { probe=null; publish("Desconectado") }
+    }
+    private fun publish(state:String, ids:List<Int> = emptyList()) {
+        snapshot=JSONObject().put("running",running).put("state",state).put("serviceConnected",probe!=null).put("session",session).put("candidateSessions",JSONArray(ids)).put("enabled",runCatching{eq?.enabled==true}.getOrDefault(false)).put("hasControl",runCatching{eq?.hasControl()==true}.getOrDefault(false)).toString()
+    }
+    private fun releaseEq() { runCatching{eq?.release()};eq=null;session=0 }
+    private fun scan() {
+        if(!active || busy)return
+        val p=probe
+        if(p==null) {
+            if(SystemClock.elapsedRealtime()-lastBind>15000 || lastBind==0L) {
+                lastBind=SystemClock.elapsedRealtime()
+                runCatching { if(Shizuku.pingBinder() && Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED) Shizuku.bindUserService(args,connection) }.onFailure{publish(it.toString())}
+            }
+            return
+        }
+        busy=true
+        Thread {
+            val result=runCatching {
+                Regex("""Active tracks:\s*\n[^\n]*\s+[1-9]\d*\s*\n\s*Effect ID[^\n]*\n\s*Session State[^\n]*\n\s*(\d+)""").findAll(p.scan()).map{it.groupValues[1].toInt()}.filter{it>0}.distinct().toList()
+            }
+            handler.post {
+                busy=false
+                if(!active)return@post
+                result.onSuccess { ids ->
+                    if(ids.size!=1) { releaseEq();publish("Esperando una sesión única",ids) }
+                    else runCatching {
+                        if(session!=ids[0] || eq==null || eq?.hasControl()!=true) {
+                            releaseEq()
+                            val e=Equalizer(0,ids[0]);eq=e
+                            require(e.hasControl()){"Sin control EQ"}
+                            session=ids[0]
+                        }
+                        val e=eq!!
+                        val r=e.bandLevelRange
+                        for(i in 0 until e.numberOfBands.toInt()) {
+                            val b=i.toShort()
+                            val gain=prefs.getInt("band_"+e.getCenterFreq(b),0).coerceIn(r[0].toInt(),r[1].toInt()).toShort()
+                            if(e.getBandLevel(b)!=gain)e.setBandLevel(b,gain)
+                        }
+                        if(!e.enabled)e.enabled=true
+                        publish("EQ activo",ids)
+                    }.onFailure{releaseEq();publish(it.toString(),ids)}
+                }.onFailure { probe=null;releaseEq();publish(it.toString()) }
+            }
+        }.start()
+    }
+    private val tick=object:Runnable { override fun run(){if(active){scan();handler.postDelayed(this,3000)}} }
+    override fun onBind(intent:Intent?):IBinder?=null
+    override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
+        if(intent?.action=="stop"){stopSelf();return START_NOT_STICKY}
+        val nm=getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel("audio_engine","Motor de audio",NotificationManager.IMPORTANCE_LOW))
+        val open=PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE)
+        val stop=PendingIntent.getService(this,1,Intent(this,AudioEngineService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE)
+        val n=Notification.Builder(this,"audio_engine").setSmallIcon(android.R.drawable.ic_media_play).setContentTitle("VikingoAudio").setContentText("Detección automática de audio").setContentIntent(open).setOngoing(true).addAction(Notification.Action.Builder(null,"Detener",stop).build()).build()
+        startForeground(40,n)
+        if(!active){active=true;running=true;publish("Iniciando");handler.post(tick)}
+        return START_NOT_STICKY
+    }
+    override fun onDestroy(){active=false;running=false;handler.removeCallbacks(tick);releaseEq();runCatching{Shizuku.unbindUserService(args,connection,true)};probe=null;publish("Detenido");super.onDestroy()}
+}
