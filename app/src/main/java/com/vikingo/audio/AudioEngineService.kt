@@ -27,7 +27,7 @@ class AudioEngineService : Service() {
         override fun onServiceDisconnected(n: ComponentName) { probe=null; publish("Desconectado") }
     }
     private fun publish(state:String, ids:List<Int> = emptyList()) {
-        snapshot=JSONObject().put("running",running).put("state",state).put("serviceConnected",probe!=null).put("session",session).put("candidateSessions",JSONArray(ids)).put("enabled",runCatching{eq?.enabled==true}.getOrDefault(false)).put("hasControl",runCatching{eq?.hasControl()==true}.getOrDefault(false)).toString()
+        snapshot=JSONObject().put("bands",JSONArray(runCatching{val e=eq ?: return@runCatching emptyList<JSONObject>();(0 until e.numberOfBands.toInt()).map{val b=it.toShort();JSONObject().put("freq",e.getCenterFreq(b)).put("gain",e.getBandLevel(b).toInt())}}.getOrDefault(emptyList()))).put("running",running).put("state",state).put("serviceConnected",probe!=null).put("session",session).put("candidateSessions",JSONArray(ids)).put("enabled",runCatching{eq?.enabled==true}.getOrDefault(false)).put("hasControl",runCatching{eq?.hasControl()==true}.getOrDefault(false)).toString()
     }
     private fun releaseEq() { runCatching{eq?.release()};eq=null;session=0 }
     private fun scan() {
@@ -43,7 +43,18 @@ class AudioEngineService : Service() {
         busy=true
         Thread {
             val result=runCatching {
-                Regex("""Active tracks:\s*\n[^\n]*\s+[1-9]\d*\s*\n\s*Effect ID[^\n]*\n\s*Session State[^\n]*\n\s*(\d+)""").findAll(p.scan()).map{it.groupValues[1].toInt()}.filter{it>0}.distinct().toList()
+                val dump=p.scan()
+                val chainIds=Regex("""Active tracks:\s*\n[^\n]*\s+[1-9]\d*\s*\n\s*Effect ID[^\n]*\n\s*Session State[^\n]*\n\s*(\d+)""").findAll(dump).map{it.groupValues[1].toInt()}.filter{it>0}.distinct().toList()
+                val trackIds=mutableSetOf<Int>()
+                var columns:List<String> = emptyList()
+                for(line in dump.lineSequence()) {
+                    val cells=line.trim().split(Regex("\\s+"))
+                    if(cells.contains("Session") && cells.contains("Active")) { columns=cells;continue }
+                    if(line.isBlank()){columns=emptyList();continue}
+                    val si=columns.indexOf("Session");val ai=columns.indexOf("Active")
+                    if(si>=0 && ai>=0 && cells.size==columns.size && cells[ai].lowercase() in listOf("yes","y","true","1")) cells[si].toIntOrNull()?.takeIf{it>0}?.let{trackIds.add(it)}
+                }
+                (chainIds+trackIds).distinct()
             }
             handler.post {
                 busy=false
@@ -64,8 +75,9 @@ class AudioEngineService : Service() {
                             val gain=prefs.getInt("band_"+e.getCenterFreq(b),0).coerceIn(r[0].toInt(),r[1].toInt()).toShort()
                             if(e.getBandLevel(b)!=gain)e.setBandLevel(b,gain)
                         }
-                        if(!e.enabled)e.enabled=true
-                        publish("EQ activo",ids)
+                        val wanted=prefs.getBoolean("enabled",true)
+                        if(e.enabled!=wanted)e.enabled=wanted
+                        publish(if(e.enabled)"EQ activo" else "EQ desactivado",ids)
                     }.onFailure{releaseEq();publish(it.toString(),ids)}
                 }.onFailure { probe=null;releaseEq();publish(it.toString()) }
             }
