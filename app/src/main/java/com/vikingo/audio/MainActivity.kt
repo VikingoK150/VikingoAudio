@@ -30,6 +30,20 @@ class MainActivity : Activity() {
     private var virtualizer: Virtualizer? = null
     private var session = 0
     private var probe: ISessionProbe? = null
+    private val binderListener = Shizuku.OnBinderReceivedListener {
+        runOnUiThread { status.text="Shizuku: Binder recibido"; shizukuReport() }
+    }
+    private val deadListener = Shizuku.OnBinderDeadListener {
+        runOnUiThread { probe=null; status.text="Shizuku: Binder desconectado"; shizukuReport() }
+    }
+    private fun shizukuReport() {
+        val j=JSONObject().put("binder",runCatching{Shizuku.pingBinder()}.getOrDefault(false))
+        j.put("permission",runCatching{Shizuku.checkSelfPermission()}.getOrNull() ?: -999)
+        j.put("version",runCatching{Shizuku.getVersion()}.getOrNull() ?: -999)
+        j.put("uid",runCatching{Shizuku.getUid()}.getOrNull() ?: -999)
+        j.put("serviceConnected",probe!=null)
+        report.put("shizuku",j); render()
+    }
     private lateinit var sessionInput: EditText
     private lateinit var bandBox: LinearLayout
     private var auto = false
@@ -38,7 +52,7 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("eq", MODE_PRIVATE) }
     private val args by lazy { Shizuku.UserServiceArgs(ComponentName(this, SessionProbe::class.java)).daemon(false).processNameSuffix("probe").version(3) }
     private val connection = object : ServiceConnection {
-        override fun onServiceConnected(n: ComponentName, b: IBinder) { probe=ISessionProbe.Stub.asInterface(b); scan() }
+        override fun onServiceConnected(n: ComponentName, b: IBinder) { probe=ISessionProbe.Stub.asInterface(b); shizukuReport(); scan() }
         override fun onServiceDisconnected(n: ComponentName) { probe=null }
     }
     private val permissionListener = Shizuku.OnRequestPermissionResultListener { _, result ->
@@ -153,7 +167,7 @@ class MainActivity : Activity() {
         }
         val header=text("VIKINGO / AUDIO",25f).apply { setTypeface(null,Typeface.BOLD); setPadding(dp(18),dp(12),dp(18),dp(2)) }
         root.addView(header)
-        root.addView(text("LAB 0.3  •  Sound engine",13f).apply { setTextColor(accent); setPadding(dp(18),0,dp(18),dp(10)) })
+        root.addView(text("LAB 0.3.1  •  Shizuku diagnóstico",13f).apply { setTextColor(accent); setPadding(dp(18),0,dp(18),dp(10)) })
         status=text("Listo para pruebas").apply { setPadding(dp(18),dp(4),dp(18),dp(8)); setTextColor(accent) }; root.addView(status)
         page=LinearLayout(this).apply { orientation=1; setPadding(dp(14),dp(4),dp(14),dp(14)) }
         root.addView(ScrollView(this).apply { addView(page) },LinearLayout.LayoutParams(-1,0,1f))
@@ -164,7 +178,10 @@ class MainActivity : Activity() {
         dsp.addView(text("Sesión 0 = mezcla global experimental. Prueba con volumen bajo. Los efectos pueden no afectar otras apps."))
         sessionInput=EditText(this).apply { inputType=2; setText("0"); setTextColor(Color.WHITE); hint="ID de sesión" }; dsp.addView(sessionInput)
         Shizuku.addRequestPermissionResultListener(permissionListener)
-        button(dsp,"Detectar automáticamente con Shizuku"){ require(Shizuku.pingBinder()){"Inicia Shizuku primero"}; auto=true; if(Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED) Shizuku.bindUserService(args,connection) else Shizuku.requestPermission(3) }
+        Shizuku.addBinderReceivedListenerSticky(binderListener)
+        Shizuku.addBinderDeadListener(deadListener)
+        button(dsp,"Diagnóstico Shizuku"){shizukuReport(); status.text=report.optJSONObject("shizuku").toString() }
+        button(dsp,"Detectar automáticamente con Shizuku"){ shizukuReport(); require(Shizuku.pingBinder()){"Binder no recibido: revisa diagnóstico Shizuku"}; auto=true; if(Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED) Shizuku.bindUserService(args,connection) else Shizuku.requestPermission(3) }
         button(dsp,"Detener detección automática"){auto=false}
         handler.post(tick)
         button(dsp,"Aplicar sesión / liberar efectos"){auto=false; val selected=sessionInput.text.toString().toInt(); require(selected>=0); session=selected; activateEq()}
@@ -196,5 +213,5 @@ class MainActivity : Activity() {
         render()
     }
     private fun render(){report.put("volume",audio.getStreamVolume(AudioManager.STREAM_MUSIC)).put("maxVolume",audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)).put("dspTests",effects);if(::output.isInitialized)output.text=report.toString(2)}
-    override fun onDestroy(){auto=false;handler.removeCallbacks(tick);Shizuku.removeRequestPermissionResultListener(permissionListener);runCatching { Shizuku.unbindUserService(args,connection,true) };releaseAll();unregisterReceiver(receiver);super.onDestroy()}
+    override fun onDestroy(){auto=false;handler.removeCallbacks(tick);Shizuku.removeRequestPermissionResultListener(permissionListener);Shizuku.removeBinderReceivedListener(binderListener);Shizuku.removeBinderDeadListener(deadListener);runCatching { Shizuku.unbindUserService(args,connection,true) };releaseAll();unregisterReceiver(receiver);super.onDestroy()}
 }
