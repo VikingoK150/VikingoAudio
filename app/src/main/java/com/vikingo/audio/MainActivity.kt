@@ -1,6 +1,8 @@
 package com.vikingo.audio
 
 import android.app.*
+import android.bluetooth.*
+import android.view.KeyEvent
 import android.content.*
 import android.content.pm.PackageManager
 import android.graphics.*
@@ -19,6 +21,11 @@ class MainActivity:Activity() {
     private val audio by lazy { getSystemService(AudioManager::class.java) }
     private val handler=Handler(Looper.getMainLooper())
     private lateinit var status:TextView
+    private lateinit var device:TextView
+    private var wasConnected=false
+    private var a2dp:BluetoothA2dp?=null
+    private val btAdapter get()=getSystemService(BluetoothManager::class.java).adapter
+    private val profileListener=object:BluetoothProfile.ServiceListener{override fun onServiceConnected(p:Int,b:BluetoothProfile){a2dp=b as? BluetoothA2dp};override fun onServiceDisconnected(p:Int){a2dp=null}}
     private lateinit var detail:TextView
     private lateinit var start:Button
     private lateinit var graph:View
@@ -40,6 +47,12 @@ class MainActivity:Activity() {
     private val permission=Shizuku.OnRequestPermissionResultListener { code,result -> if(code==41 && result==PackageManager.PERMISSION_GRANTED)runOnUiThread{begin()} }
     private val tick=object:Runnable{override fun run(){refresh();handler.postDelayed(this,500)}}
     private fun refresh(){
+        val allowed=Build.VERSION.SDK_INT<31 || checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)==PackageManager.PERMISSION_GRANTED
+        val connected=if(allowed)runCatching{a2dp?.connectedDevices?.firstOrNull{it.name?.contains("JLab",true)==true}}.getOrNull() else null
+        if(::device.isInitialized)device.text=if(!allowed)"Permite acceso Bluetooth" else if(connected!=null)connected.name+" • Conectado" else "JLab Studio Pro • Sin conexión confirmada"
+        if(connected!=null && !wasConnected && prefs.getBoolean("auto_connect",false) && !AudioEngineService.running && Shizuku.pingBinder() && Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED)begin()
+        wasConnected=connected!=null
+
         val j=runCatching{JSONObject(AudioEngineService.snapshot)}.getOrDefault(JSONObject())
         val running=AudioEngineService.running
         status.text=if(!running)"Motor detenido" else j.optString("state","Iniciando motor")
@@ -71,22 +84,32 @@ class MainActivity:Activity() {
         val root=LinearLayout(this).apply{orientation=1;setBackgroundColor(bg)}
         root.setOnApplyWindowInsetsListener{v,i->v.setPadding(i.systemWindowInsetLeft,i.systemWindowInsetTop,i.systemWindowInsetRight,i.systemWindowInsetBottom);i}
         val head=label("VIKINGO / AUDIO",26f).apply{setTypeface(null,Typeface.BOLD);setPadding(dp(18),dp(12),dp(18),dp(4))};root.addView(head)
-        root.addView(label("0.5 • Sound engine",13f).apply{setTextColor(accent);setPadding(dp(18),0,0,dp(12))})
+        root.addView(label("0.6 • Sound engine",13f).apply{setTextColor(accent);setPadding(dp(18),0,0,dp(12))})
         val body=LinearLayout(this).apply{orientation=1;setPadding(dp(14),0,dp(14),dp(14))}
         root.addView(ScrollView(this).apply{addView(body)},LinearLayout.LayoutParams(-1,0,1f))
         fun add(p:LinearLayout){body.addView(p,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(12)})}
         val engine=panel();add(engine);status=label("Motor detenido",21f);engine.addView(status);detail=label("",13f);engine.addView(detail)
         start=button("Iniciar motor"){if(AudioEngineService.running)stopService(Intent(this,AudioEngineService::class.java))else begin()};engine.addView(start)
+        val headphones=panel();add(headphones);headphones.addView(label("TUS AURICULARES",13f).apply{setTextColor(accent)})
+        device=label("Buscando dispositivo…",20f);headphones.addView(device)
+        headphones.addView(label("Batería: consulta en ajustes Bluetooth",13f))
+        headphones.addView(button("Permitir Bluetooth / actualizar"){if(Build.VERSION.SDK_INT>=31 && checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)!=PackageManager.PERMISSION_GRANTED)requestPermissions(arrayOf(android.Manifest.permission.BLUETOOTH_CONNECT),43)else connectProfile()})
+        headphones.addView(Switch(this).apply{text="Activar motor al detectar JLab";setTextColor(Color.WHITE);isChecked=prefs.getBoolean("auto_connect",false);setOnCheckedChangeListener{_,v->prefs.edit().putBoolean("auto_connect",v).apply();wasConnected=false}})
+        val media=LinearLayout(this);listOf("Anterior" to KeyEvent.KEYCODE_MEDIA_PREVIOUS,"Play / pausa" to KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,"Siguiente" to KeyEvent.KEYCODE_MEDIA_NEXT).forEach{(n,k)->media.addView(button(n){audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,k));audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP,k))},LinearLayout.LayoutParams(0,-2,1f))};headphones.addView(media)
         val volume=panel();add(volume);val vt=label("Volumen multimedia");volume.addView(vt)
         volume.addView(SeekBar(this).apply{max=audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);progress=audio.getStreamVolume(AudioManager.STREAM_MUSIC);vt.text="Volumen multimedia • "+progress;setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{override fun onProgressChanged(b:SeekBar,p:Int,user:Boolean){vt.text="Volumen multimedia • "+p;if(user)audio.setStreamVolume(AudioManager.STREAM_MUSIC,p,0)};override fun onStartTrackingTouch(b:SeekBar){};override fun onStopTrackingTouch(b:SeekBar){}})})
         val eq=panel();add(eq);eq.addView(Switch(this).apply{text="Ecualizador";setTextColor(Color.WHITE);isChecked=prefs.getBoolean("enabled",true);setOnCheckedChangeListener{_,v->prefs.edit().putBoolean("enabled",v).apply()}})
         graph=object:View(this){val p=Paint(3);override fun onDraw(c:Canvas){super.onDraw(c);val w=width.toFloat();val h=height.toFloat();p.color=Color.DKGRAY;p.strokeWidth=1f;for(i in 1..5)c.drawLine(0f,h*i/6,w,h*i/6,p);p.color=accent;p.strokeWidth=dp(2).toFloat();var x0=0f;var y0=0f;freqs.forEachIndexed{i,f->val x=dp(12)+(w-dp(24))*i/(freqs.size-1).coerceAtLeast(1);val y=h/2-gain(f).coerceIn(-1200,1200)*h/2800;if(i>0)c.drawLine(x0,y0,x,y,p);c.drawCircle(x,y,dp(4).toFloat(),p);x0=x;y0=y}}}
         eq.addView(graph,LinearLayout.LayoutParams(-1,dp(130)));bands=LinearLayout(this).apply{orientation=1};eq.addView(bands);buildBands()
         for(pair in listOf(listOf("Plano","Graves"),listOf("Vocal","Claridad"))){val row=LinearLayout(this);pair.forEach{n->row.addView(button(n){preset(n)},LinearLayout.LayoutParams(0,-2,1f))};eq.addView(row)}
+        eq.addView(button("Guardar preset personalizado"){val input=EditText(this);input.hint="Nombre";AlertDialog.Builder(this).setTitle("Guardar ecualización").setView(input).setPositiveButton("Guardar"){_,_->val name=input.text.toString().trim();if(name.isNotEmpty()){val j=JSONObject();freqs.forEach{j.put(it.toString(),gain(it))};prefs.edit().putString("preset:"+name,j.toString()).apply();Toast.makeText(this,"Preset guardado",Toast.LENGTH_SHORT).show()}}.setNegativeButton("Cancelar",null).show()})
+        eq.addView(button("Mis presets"){val names=prefs.all.keys.filter{it.startsWith("preset:")}.map{it.removePrefix("preset:")}.sorted();if(names.isEmpty())Toast.makeText(this,"Aún no tienes presets",Toast.LENGTH_SHORT).show()else AlertDialog.Builder(this).setTitle("Mis presets").setItems(names.toTypedArray()){_,i->val j=JSONObject(prefs.getString("preset:"+names[i],"{}")!!);val ed=prefs.edit();j.keys().forEach{ed.putInt("band_"+it,j.getInt(it))};ed.apply();buildBands();graph.invalidate()}.show()})
         root.addView(button("Laboratorio y diagnóstico"){startActivity(Intent(this,LabActivity::class.java))})
         setContentView(root);Shizuku.addRequestPermissionResultListener(permission)
     }
-    override fun onResume(){super.onResume();handler.post(tick)}
+    private fun connectProfile(){if(a2dp==null)runCatching{btAdapter?.getProfileProxy(this,profileListener,BluetoothProfile.A2DP)}}
+    override fun onResume(){super.onResume();connectProfile();handler.post(tick)}
+    override fun onRequestPermissionsResult(r:Int,p:Array<out String>,g:IntArray){super.onRequestPermissionsResult(r,p,g);if(r==43)connectProfile()}
     override fun onPause(){handler.removeCallbacks(tick);super.onPause()}
-    override fun onDestroy(){Shizuku.removeRequestPermissionResultListener(permission);super.onDestroy()}
+    override fun onDestroy(){a2dp?.let{runCatching{btAdapter?.closeProfileProxy(BluetoothProfile.A2DP,it)}};Shizuku.removeRequestPermissionResultListener(permission);super.onDestroy()}
 }
