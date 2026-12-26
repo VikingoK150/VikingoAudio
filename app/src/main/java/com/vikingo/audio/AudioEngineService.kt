@@ -30,7 +30,7 @@ class AudioEngineService : Service() {
         val d=advanced!!
         for(ch in 0 until d.channelCount){
             d.setInputGainByChannelIndex(ch,prefs.getInt("advanced_preamp",-300)/100f)
-            advancedFreqs.forEachIndexed{i,hz->val b=d.getPreEqBandByChannelIndex(ch,i);b.isEnabled=true;b.cutoffFrequency=hz.toFloat();b.gain=prefs.getInt("adv_"+hz,0)/100f;d.setPreEqBandByChannelIndex(ch,i,b)}
+            advancedFreqs.forEachIndexed{i,hz->val b=d.getPreEqBandByChannelIndex(ch,i);b.isEnabled=true;b.cutoffFrequency=listOf(44f,89f,177f,354f,707f,1414f,2828f,5657f,11314f,20000f)[i];b.gain=prefs.getInt("adv_"+hz,0)/100f;d.setPreEqBandByChannelIndex(ch,i,b)}
         }
         d.enabled=prefs.getBoolean("enabled",true)
         require(d.enabled==prefs.getBoolean("enabled",true)){"DSP no aceptó estado"}
@@ -46,7 +46,7 @@ class AudioEngineService : Service() {
         override fun onServiceDisconnected(n: ComponentName) { probe=null; publish("Desconectado") }
     }
     private fun publish(state:String, ids:List<Int> = emptyList()) {
-        snapshot=JSONObject().put("mode",if(advancedMode())"advanced" else "basic").put("bands",JSONArray(runCatching{if(advanced!=null)return@runCatching advancedFreqs.mapIndexed{i,hz->JSONObject().put("freq",hz*1000).put("gain",(advanced!!.getPreEqBandByChannelIndex(0,i).gain*100).toInt())};val e=eq ?: return@runCatching emptyList<JSONObject>();(0 until e.numberOfBands.toInt()).map{val b=it.toShort();JSONObject().put("freq",e.getCenterFreq(b)).put("gain",e.getBandLevel(b).toInt())}}.getOrDefault(emptyList()))).put("running",running).put("state",state).put("serviceConnected",probe!=null).put("session",session).put("candidateSessions",JSONArray(ids)).put("enabled",runCatching{(advanced?.enabled ?: eq?.enabled)==true}.getOrDefault(false)).put("hasControl",runCatching{(advanced?.hasControl() ?: eq?.hasControl())==true}.getOrDefault(false)).toString()
+        snapshot=JSONObject().put("mode",if(advancedMode())"advanced" else "basic").put("bands",JSONArray(runCatching{if(advanced!=null)return@runCatching advancedFreqs.mapIndexed{i,hz->JSONObject().put("freq",hz*1000).put("gain",(advanced!!.getPreEqBandByChannelIndex(0,i).gain*100).toInt())};val e=eq ?: return@runCatching emptyList<JSONObject>();(0 until e.numberOfBands.toInt()).map{val b=it.toShort();JSONObject().put("freq",e.getCenterFreq(b)).put("gain",e.getBandLevel(b).toInt())}}.getOrDefault(emptyList()))).put("advancedConfig",runCatching{advanced?.config?.let{JSONObject().put("frameMs",it.preferredFrameDuration).put("channels",advanced!!.channelCount).put("bands",it.getPreEqByChannelIndex(0).bandCount)}}.getOrNull() ?: JSONObject.NULL).put("running",running).put("state",state).put("serviceConnected",probe!=null).put("session",session).put("candidateSessions",JSONArray(ids)).put("enabled",runCatching{(advanced?.enabled ?: eq?.enabled)==true}.getOrDefault(false)).put("hasControl",runCatching{(advanced?.hasControl() ?: eq?.hasControl())==true}.getOrDefault(false)).toString()
     }
     private val changes=SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if(key=="advanced" || key=="advanced_preamp" || key?.startsWith("adv_")==true || key=="enabled" || key?.startsWith("band_")==true) handler.post {
