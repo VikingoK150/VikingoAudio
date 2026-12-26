@@ -37,7 +37,9 @@ class MainActivity:Activity() {
     private fun label(s:String,size:Float=16f)=TextView(this).apply{text=s;textSize=size;setTextColor(Color.WHITE)}
     private fun button(s:String,action:()->Unit)=Button(this).apply{text=s;isAllCaps=false;setOnClickListener{runCatching{action()}.onFailure{Toast.makeText(this@MainActivity,it.message,Toast.LENGTH_LONG).show()}}}
     private fun panel()=LinearLayout(this).apply{orientation=1;setPadding(dp(16),dp(12),dp(16),dp(12));background=GradientDrawable().apply{setColor(Color.rgb(28,39,51));cornerRadius=dp(18).toFloat()}}
-    private fun gain(f:Int)=prefs.getInt("band_"+f,0)
+    private fun advanced()=prefs.getBoolean("advanced",false)
+    private fun bandKey(f:Int)=if(advanced())"adv_"+(f/1000) else "band_"+f
+    private fun gain(f:Int)=prefs.getInt(bandKey(f),0)
     private fun begin(){
         if(!Shizuku.pingBinder()){Toast.makeText(this,"Inicia Shizuku 13.5.4",Toast.LENGTH_LONG).show();return}
         if(Shizuku.checkSelfPermission()!=PackageManager.PERMISSION_GRANTED){Shizuku.requestPermission(41);return}
@@ -60,14 +62,14 @@ class MainActivity:Activity() {
         detail.text= "Shizuku: "+if(!runCatching{Shizuku.pingBinder()}.getOrDefault(false))"desconectado" else if(j.optBoolean("serviceConnected"))"conectado • Sesión "+j.optInt("session") else "disponible • esperando motor"
         start.text=if(running)"Detener motor" else "Iniciar motor"
         val a=j.optJSONArray("bands")
-        if(a!=null && a.length()>0){val actual=(0 until a.length()).map{a.getJSONObject(it).getInt("freq")};if(actual!=freqs){freqs=actual;buildBands()}}
+        if(a!=null && a.length()>0 && j.optString("mode")== (if(advanced())"advanced" else "basic")){val actual=(0 until a.length()).map{a.getJSONObject(it).getInt("freq")};if(actual!=freqs){freqs=actual;buildBands()}}
     }
     private fun buildBands(){
         bands.removeAllViews();sliders.clear();labels.clear()
         for(f in freqs){
             val t=label("${f/1000} Hz   ${gain(f)/100f} dB",14f);labels.add(t);bands.addView(t)
             val bar=SeekBar(this).apply{max=240;progress=(gain(f)/10+120).coerceIn(0,240);progressTintList=android.content.res.ColorStateList.valueOf(accent);thumbTintList=android.content.res.ColorStateList.valueOf(accent);setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
-                override fun onProgressChanged(b:SeekBar,p:Int,user:Boolean){if(user){prefs.edit().putInt("band_"+f,(p-120)*10).apply();t.text="${f/1000} Hz   ${(p-120)/10f} dB";graph.invalidate()}}
+                override fun onProgressChanged(b:SeekBar,p:Int,user:Boolean){if(user){prefs.edit().putInt(bandKey(f),(p-120)*10).apply();t.text="${f/1000} Hz   ${(p-120)/10f} dB";graph.invalidate()}}
                 override fun onStartTrackingTouch(b:SeekBar){}
                 override fun onStopTrackingTouch(b:SeekBar){}
             })}
@@ -76,7 +78,7 @@ class MainActivity:Activity() {
     }
     private fun preset(name:String){
         val ed=prefs.edit()
-        freqs.forEachIndexed{i,f->val hz=f/1000;val g=when(name){"Graves"->if(hz<300)400 else -100;"Vocal"->if(hz in 300..4000)300 else -200;"Claridad"->if(hz>2000)400 else -100;else->0};ed.putInt("band_"+f,g)}
+        freqs.forEachIndexed{i,f->val hz=f/1000;val g=when(name){"Graves"->if(hz<300)400 else -100;"Vocal"->if(hz in 300..4000)300 else -200;"Claridad"->if(hz>2000)400 else -100;else->0};ed.putInt(bandKey(f),g)}
         ed.apply();buildBands();graph.invalidate();Toast.makeText(this,"Preset: "+name,Toast.LENGTH_SHORT).show()
     }
     override fun onCreate(savedInstanceState:Bundle?){
@@ -84,7 +86,7 @@ class MainActivity:Activity() {
         val root=LinearLayout(this).apply{orientation=1;setBackgroundColor(bg)}
         root.setOnApplyWindowInsetsListener{v,i->v.setPadding(i.systemWindowInsetLeft,i.systemWindowInsetTop,i.systemWindowInsetRight,i.systemWindowInsetBottom);i}
         val head=label("VIKINGO / AUDIO",26f).apply{setTypeface(null,Typeface.BOLD);setPadding(dp(18),dp(12),dp(18),dp(4))};root.addView(head)
-        root.addView(label("0.6 • Sound engine",13f).apply{setTextColor(accent);setPadding(dp(18),0,0,dp(12))})
+        root.addView(label("0.7 • Advanced DSP",13f).apply{setTextColor(accent);setPadding(dp(18),0,0,dp(12))})
         val body=LinearLayout(this).apply{orientation=1;setPadding(dp(14),0,dp(14),dp(14))}
         root.addView(ScrollView(this).apply{addView(body)},LinearLayout.LayoutParams(-1,0,1f))
         fun add(p:LinearLayout){body.addView(p,LinearLayout.LayoutParams(-1,-2).apply{bottomMargin=dp(12)})}
@@ -98,12 +100,12 @@ class MainActivity:Activity() {
         val media=LinearLayout(this);listOf("Anterior" to KeyEvent.KEYCODE_MEDIA_PREVIOUS,"Play / pausa" to KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,"Siguiente" to KeyEvent.KEYCODE_MEDIA_NEXT).forEach{(n,k)->media.addView(button(n){audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN,k));audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP,k))},LinearLayout.LayoutParams(0,-2,1f))};headphones.addView(media)
         val volume=panel();add(volume);val vt=label("Volumen multimedia");volume.addView(vt)
         volume.addView(SeekBar(this).apply{max=audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);progress=audio.getStreamVolume(AudioManager.STREAM_MUSIC);vt.text="Volumen multimedia • "+progress;setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{override fun onProgressChanged(b:SeekBar,p:Int,user:Boolean){vt.text="Volumen multimedia • "+p;if(user)audio.setStreamVolume(AudioManager.STREAM_MUSIC,p,0)};override fun onStartTrackingTouch(b:SeekBar){};override fun onStopTrackingTouch(b:SeekBar){}})})
-        val eq=panel();add(eq);eq.addView(Switch(this).apply{text="Ecualizador";setTextColor(Color.WHITE);isChecked=prefs.getBoolean("enabled",true);setOnCheckedChangeListener{_,v->prefs.edit().putBoolean("enabled",v).apply()}})
+        val eq=panel();add(eq);eq.addView(Switch(this).apply{text="Modo avanzado • 10 bandas (experimental)";setTextColor(Color.WHITE);isChecked=advanced();setOnCheckedChangeListener{_,v->prefs.edit().putBoolean("advanced",v).apply();freqs=if(v)listOf(31000,63000,125000,250000,500000,1000000,2000000,4000000,8000000,16000000)else listOf(60000,230000,910000,3600000,14000000);buildBands();graph.invalidate()}});eq.addView(label("Preamplificación avanzada",14f));eq.addView(SeekBar(this).apply{max=120;progress=(prefs.getInt("advanced_preamp",-300)/10+120).coerceIn(0,120);setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{override fun onProgressChanged(b:SeekBar,p:Int,user:Boolean){if(user)prefs.edit().putInt("advanced_preamp",(p-120)*10).apply()};override fun onStartTrackingTouch(b:SeekBar){};override fun onStopTrackingTouch(b:SeekBar){}})});eq.addView(Switch(this).apply{text="Ecualizador";setTextColor(Color.WHITE);isChecked=prefs.getBoolean("enabled",true);setOnCheckedChangeListener{_,v->prefs.edit().putBoolean("enabled",v).apply()}})
         graph=object:View(this){val p=Paint(3);override fun onDraw(c:Canvas){super.onDraw(c);val w=width.toFloat();val h=height.toFloat();p.color=Color.DKGRAY;p.strokeWidth=1f;for(i in 1..5)c.drawLine(0f,h*i/6,w,h*i/6,p);p.color=accent;p.strokeWidth=dp(2).toFloat();var x0=0f;var y0=0f;freqs.forEachIndexed{i,f->val x=dp(12)+(w-dp(24))*i/(freqs.size-1).coerceAtLeast(1);val y=h/2-gain(f).coerceIn(-1200,1200)*h/2800;if(i>0)c.drawLine(x0,y0,x,y,p);c.drawCircle(x,y,dp(4).toFloat(),p);x0=x;y0=y}}}
-        eq.addView(graph,LinearLayout.LayoutParams(-1,dp(130)));bands=LinearLayout(this).apply{orientation=1};eq.addView(bands);buildBands()
+        eq.addView(graph,LinearLayout.LayoutParams(-1,dp(130)));if(advanced())freqs=listOf(31000,63000,125000,250000,500000,1000000,2000000,4000000,8000000,16000000);bands=LinearLayout(this).apply{orientation=1};eq.addView(bands);buildBands()
         for(pair in listOf(listOf("Plano","Graves"),listOf("Vocal","Claridad"))){val row=LinearLayout(this);pair.forEach{n->row.addView(button(n){preset(n)},LinearLayout.LayoutParams(0,-2,1f))};eq.addView(row)}
         eq.addView(button("Guardar preset personalizado"){val input=EditText(this);input.hint="Nombre";AlertDialog.Builder(this).setTitle("Guardar ecualización").setView(input).setPositiveButton("Guardar"){_,_->val name=input.text.toString().trim();if(name.isNotEmpty()){val j=JSONObject();freqs.forEach{j.put(it.toString(),gain(it))};prefs.edit().putString("preset:"+name,j.toString()).apply();Toast.makeText(this,"Preset guardado",Toast.LENGTH_SHORT).show()}}.setNegativeButton("Cancelar",null).show()})
-        eq.addView(button("Mis presets"){val names=prefs.all.keys.filter{it.startsWith("preset:")}.map{it.removePrefix("preset:")}.sorted();if(names.isEmpty())Toast.makeText(this,"Aún no tienes presets",Toast.LENGTH_SHORT).show()else AlertDialog.Builder(this).setTitle("Mis presets").setItems(names.toTypedArray()){_,i->val j=JSONObject(prefs.getString("preset:"+names[i],"{}")!!);val ed=prefs.edit();j.keys().forEach{ed.putInt("band_"+it,j.getInt(it))};ed.apply();buildBands();graph.invalidate()}.show()})
+        eq.addView(button("Mis presets"){val names=prefs.all.keys.filter{it.startsWith("preset:")}.map{it.removePrefix("preset:")}.sorted();if(names.isEmpty())Toast.makeText(this,"Aún no tienes presets",Toast.LENGTH_SHORT).show()else AlertDialog.Builder(this).setTitle("Mis presets").setItems(names.toTypedArray()){_,i->val j=JSONObject(prefs.getString("preset:"+names[i],"{}")!!);val ed=prefs.edit();j.keys().forEach{ed.putInt(bandKey(it.toInt()),j.getInt(it))};ed.apply();buildBands();graph.invalidate()}.show()})
         root.addView(button("Laboratorio y diagnóstico"){startActivity(Intent(this,LabActivity::class.java))})
         setContentView(root);Shizuku.addRequestPermissionResultListener(permission)
     }
