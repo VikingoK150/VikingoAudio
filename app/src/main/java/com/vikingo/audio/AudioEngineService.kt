@@ -29,6 +29,21 @@ class AudioEngineService : Service() {
     private fun publish(state:String, ids:List<Int> = emptyList()) {
         snapshot=JSONObject().put("bands",JSONArray(runCatching{val e=eq ?: return@runCatching emptyList<JSONObject>();(0 until e.numberOfBands.toInt()).map{val b=it.toShort();JSONObject().put("freq",e.getCenterFreq(b)).put("gain",e.getBandLevel(b).toInt())}}.getOrDefault(emptyList()))).put("running",running).put("state",state).put("serviceConnected",probe!=null).put("session",session).put("candidateSessions",JSONArray(ids)).put("enabled",runCatching{eq?.enabled==true}.getOrDefault(false)).put("hasControl",runCatching{eq?.hasControl()==true}.getOrDefault(false)).toString()
     }
+    private val changes=SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if(key=="enabled" || key?.startsWith("band_")==true) handler.post {
+            val e=eq
+            if(active && e!=null) runCatching {
+                val r=e.bandLevelRange
+                for(i in 0 until e.numberOfBands.toInt()){
+                    val b=i.toShort()
+                    val g=prefs.getInt("band_"+e.getCenterFreq(b),0).coerceIn(r[0].toInt(),r[1].toInt()).toShort()
+                    if(e.getBandLevel(b)!=g)e.setBandLevel(b,g)
+                }
+                e.enabled=prefs.getBoolean("enabled",true)
+                publish(if(e.enabled)"EQ activo" else "EQ desactivado",listOf(session))
+            }.onFailure{publish(it.toString())}
+        }
+    }
     private fun releaseEq() { runCatching{eq?.release()};eq=null;session=0 }
     private fun scan() {
         if(!active || busy)return
@@ -93,8 +108,8 @@ class AudioEngineService : Service() {
         val stop=PendingIntent.getService(this,1,Intent(this,AudioEngineService::class.java).setAction("stop"),PendingIntent.FLAG_IMMUTABLE)
         val n=Notification.Builder(this,"audio_engine").setSmallIcon(android.R.drawable.ic_media_play).setContentTitle("VikingoAudio").setContentText("Detección automática de audio").setContentIntent(open).setOngoing(true).addAction(Notification.Action.Builder(null,"Detener",stop).build()).build()
         startForeground(40,n)
-        if(!active){active=true;running=true;publish("Iniciando");handler.post(tick)}
+        if(!active){active=true;running=true;prefs.registerOnSharedPreferenceChangeListener(changes);publish("Iniciando");handler.post(tick)}
         return START_NOT_STICKY
     }
-    override fun onDestroy(){active=false;running=false;handler.removeCallbacks(tick);releaseEq();runCatching{Shizuku.unbindUserService(args,connection,true)};probe=null;publish("Detenido");super.onDestroy()}
+    override fun onDestroy(){active=false;running=false;prefs.unregisterOnSharedPreferenceChangeListener(changes);handler.removeCallbacks(tick);releaseEq();runCatching{Shizuku.unbindUserService(args,connection,true)};probe=null;publish("Detenido");super.onDestroy()}
 }
