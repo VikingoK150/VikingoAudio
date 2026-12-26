@@ -4,6 +4,7 @@ import android.app.*
 import android.content.*
 import android.content.pm.PackageManager
 import android.media.audiofx.Equalizer
+import android.media.audiofx.DynamicsProcessing
 import android.os.*
 import org.json.*
 import rikka.shizuku.Shizuku
@@ -16,6 +17,24 @@ class AudioEngineService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var probe: ISessionProbe? = null
     private var eq: Equalizer? = null
+    private var advanced: DynamicsProcessing? = null
+    private val advancedFreqs=listOf(31,63,125,250,500,1000,2000,4000,8000,16000)
+    private fun advancedMode()=prefs.getBoolean("advanced",false)
+    private fun applyAdvanced(id:Int) {
+        if(advanced==null || session!=id || advanced?.hasControl()!=true){
+            releaseEq()
+            val config=DynamicsProcessing.Config.Builder(DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,2,true,10,false,0,false,0,false).build()
+            val d=DynamicsProcessing(0,id,config);advanced=d;session=id
+            require(d.hasControl()){"Sin control DSP avanzado"}
+        }
+        val d=advanced!!
+        for(ch in 0 until d.channelCount){
+            d.setInputGainByChannelIndex(ch,prefs.getInt("advanced_preamp",-300)/100f)
+            advancedFreqs.forEachIndexed{i,hz->val b=d.getPreEqBandByChannelIndex(ch,i);b.isEnabled=true;b.cutoffFrequency=hz.toFloat();b.gain=prefs.getInt("adv_"+hz,0)/100f;d.setPreEqBandByChannelIndex(ch,i,b)}
+        }
+        d.enabled=prefs.getBoolean("enabled",true)
+        require(d.enabled==prefs.getBoolean("enabled",true)){"DSP no aceptó estado"}
+    }
     private var session = 0
     private var busy = false
     private var lastBind = 0L
@@ -27,10 +46,12 @@ class AudioEngineService : Service() {
         override fun onServiceDisconnected(n: ComponentName) { probe=null; publish("Desconectado") }
     }
     private fun publish(state:String, ids:List<Int> = emptyList()) {
-        snapshot=JSONObject().put("bands",JSONArray(runCatching{val e=eq ?: return@runCatching emptyList<JSONObject>();(0 until e.numberOfBands.toInt()).map{val b=it.toShort();JSONObject().put("freq",e.getCenterFreq(b)).put("gain",e.getBandLevel(b).toInt())}}.getOrDefault(emptyList()))).put("running",running).put("state",state).put("serviceConnected",probe!=null).put("session",session).put("candidateSessions",JSONArray(ids)).put("enabled",runCatching{eq?.enabled==true}.getOrDefault(false)).put("hasControl",runCatching{eq?.hasControl()==true}.getOrDefault(false)).toString()
+        snapshot=JSONObject().put("mode",if(advancedMode())"advanced" else "basic").put("bands",JSONArray(runCatching{if(advanced!=null)return@runCatching advancedFreqs.mapIndexed{i,hz->JSONObject().put("freq",hz*1000).put("gain",(advanced!!.getPreEqBandByChannelIndex(0,i).gain*100).toInt())};val e=eq ?: return@runCatching emptyList<JSONObject>();(0 until e.numberOfBands.toInt()).map{val b=it.toShort();JSONObject().put("freq",e.getCenterFreq(b)).put("gain",e.getBandLevel(b).toInt())}}.getOrDefault(emptyList()))).put("running",running).put("state",state).put("serviceConnected",probe!=null).put("session",session).put("candidateSessions",JSONArray(ids)).put("enabled",runCatching{(advanced?.enabled ?: eq?.enabled)==true}.getOrDefault(false)).put("hasControl",runCatching{(advanced?.hasControl() ?: eq?.hasControl())==true}.getOrDefault(false)).toString()
     }
     private val changes=SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if(key=="enabled" || key?.startsWith("band_")==true) handler.post {
+        if(key=="advanced" || key=="advanced_preamp" || key?.startsWith("adv_")==true || key=="enabled" || key?.startsWith("band_")==true) handler.post {
+            if(active && session>0 && advancedMode()){runCatching{applyAdvanced(session);publish("DSP avanzado experimental",listOf(session))}.onFailure{releaseEq();publish("DSP avanzado: "+it.message)};return@post}
+            if(advanced!=null){releaseEq();scan();return@post}
             val e=eq
             if(active && e!=null) runCatching {
                 val r=e.bandLevelRange
@@ -44,7 +65,7 @@ class AudioEngineService : Service() {
             }.onFailure{publish(it.toString())}
         }
     }
-    private fun releaseEq() { runCatching{eq?.release()};eq=null;session=0 }
+    private fun releaseEq() { runCatching{eq?.release()};runCatching{advanced?.release()};advanced=null;eq=null;session=0 }
     private fun scan() {
         if(!active || busy)return
         val p=probe
@@ -77,6 +98,8 @@ class AudioEngineService : Service() {
                 result.onSuccess { ids ->
                     if(ids.size!=1) { releaseEq();publish("Esperando una sesión única",ids) }
                     else runCatching {
+                        if(advancedMode()){applyAdvanced(ids[0]);publish("DSP avanzado experimental",ids);return@runCatching}
+                        if(advanced!=null)releaseEq()
                         if(session!=ids[0] || eq==null || eq?.hasControl()!=true) {
                             releaseEq()
                             val e=Equalizer(0,ids[0]);eq=e
