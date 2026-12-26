@@ -13,6 +13,7 @@ import android.os.*
 import android.view.*
 import android.widget.*
 import org.json.*
+import rikka.shizuku.Shizuku
 
 class MainActivity : Activity() {
     private val report = JSONObject()
@@ -27,6 +28,78 @@ class MainActivity : Activity() {
     private var dynamics: DynamicsProcessing? = null
     private var virtualizer: Virtualizer? = null
     private var session = 0
+    private var probe: ISessionProbe? = null
+    private lateinit var sessionInput: EditText
+    private lateinit var bandBox: LinearLayout
+    private var auto = false
+    private var scanning = false
+    private val handler = Handler(Looper.getMainLooper())
+    private val prefs by lazy { getSharedPreferences("eq", MODE_PRIVATE) }
+    private val args by lazy { Shizuku.UserServiceArgs(ComponentName(this, SessionProbe::class.java)).daemon(false).processNameSuffix("probe").version(3) }
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(n: ComponentName, b: IBinder) { probe=ISessionProbe.Stub.asInterface(b); scan() }
+        override fun onServiceDisconnected(n: ComponentName) { probe=null }
+    }
+    private val permissionListener = Shizuku.OnRequestPermissionResultListener { _, result ->
+        if(result==PackageManager.PERMISSION_GRANTED) runCatching { Shizuku.bindUserService(args,connection) }
+    }
+    private val tick = object : Runnable {
+        override fun run() { if(auto) scan(); handler.postDelayed(this,5000) }
+    }
+    private fun scan() {
+        val p=probe ?: return
+        if(scanning)return
+        scanning=true
+        Thread {
+            val result=runCatching {
+                val dump=p.scan()
+                val ids=Regex("""Active tracks:\s*\n[^\n]*\s+[1-9]\d*\s*\n\s*Effect ID[^\n]*\n\s*Session State[^\n]*\n\s*(\d+)""").findAll(dump).map{it.groupValues[1].toInt()}.filter{it>0}.distinct().toList()
+                ids
+            }
+            runOnUiThread {
+                scanning=false
+                if(isDestroyed)return@runOnUiThread
+                result.onSuccess { ids ->
+                    report.put("candidateSessions",JSONArray(ids))
+                    if(ids.size==1 && auto && (session!=ids[0] || eq==null)) {
+                        attempt("Sesión detectada "+ids[0]) { sessionInput.setText(ids[0].toString()); session=ids[0]; activateEq() }
+                    } else if(ids.size!=1) status.text="Sesiones candidatas: "+ids.joinToString()+". Selección manual si hay varias."
+                    render()
+                }.onFailure { status.text=it.toString() }
+            }
+        }.start()
+    }
+    private fun activateEq() {
+        releaseAll()
+        eq=Equalizer(0,session)
+        val e=eq!!
+        require(e.hasControl()) { "Sin control del EQ" }
+        e.enabled=true
+        val range=e.bandLevelRange
+        bandBox.removeAllViews()
+        for(i in 0 until e.numberOfBands.toInt()){
+            val b=i.toShort()
+            val saved=prefs.getInt("band_"+e.getCenterFreq(b),0).coerceIn(range[0].toInt(),range[1].toInt())
+            e.setBandLevel(b,saved.toShort())
+            slider(bandBox,"${e.getCenterFreq(b)/1000} Hz (dB x 10)",range[0].toInt()/10,range[1].toInt()/10,saved/10){v->
+                val current=eq?:error("Activa EQ primero")
+                current.setBandLevel(b,(v*10).toShort())
+                prefs.edit().putInt("band_"+current.getCenterFreq(b),current.getBandLevel(b).toInt()).apply()
+                record("Equalizer",current)
+            }
+        }
+        record("Equalizer",e)
+    }
+    private fun preset(name:String) {
+        val e=eq?:error("Activa EQ primero")
+        val r=e.bandLevelRange
+        for(i in 0 until e.numberOfBands.toInt()){
+            val b=i.toShort();val hz=e.getCenterFreq(b)/1000
+            val gain=when(name){"Graves"->if(hz<300) 300 else -200;"Claridad"->if(hz>2000) 300 else -200;"Vocal"->if(hz in 300..4000) 300 else -200;else->0}
+            prefs.edit().putInt("band_"+e.getCenterFreq(b),gain.coerceIn(r[0].toInt(),r[1].toInt())).apply()
+        }
+        activateEq()
+    }
     private val effects = JSONObject()
     private val bg = Color.rgb(15,22,30)
     private val panel = Color.rgb(28,39,51)
@@ -61,7 +134,7 @@ class MainActivity : Activity() {
         })
     }
     private fun record(name:String,e:AudioEffect) { effects.put(name,JSONObject().put("enabled",e.enabled).put("hasControl",e.hasControl()).put("session",session)) }
-    private fun releaseAll() { listOfNotNull(eq,bass,loud,dynamics,virtualizer).forEach { runCatching { it.release() } }; eq=null; bass=null; loud=null; dynamics=null; virtualizer=null }
+    private fun releaseAll() { listOfNotNull(eq,bass,loud,dynamics,virtualizer).forEach { runCatching { it.release() } }; eq=null; bass=null; loud=null; dynamics=null; virtualizer=null; effects.keys().asSequence().toList().forEach { effects.remove(it) }; if(::bandBox.isInitialized)bandBox.removeAllViews() }
     private val receiver=object:BroadcastReceiver() {
         override fun onReceive(c:Context,i:Intent) {
             if(i.action!=BluetoothDevice.ACTION_UUID)return
@@ -79,7 +152,7 @@ class MainActivity : Activity() {
         }
         val header=text("VIKINGO / AUDIO",25f).apply { setTypeface(null,Typeface.BOLD); setPadding(dp(18),dp(12),dp(18),dp(2)) }
         root.addView(header)
-        root.addView(text("LAB 0.2  •  DSP experimental",13f).apply { setTextColor(accent); setPadding(dp(18),0,dp(18),dp(10)) })
+        root.addView(text("LAB 0.3  •  Sound engine",13f).apply { setTextColor(accent); setPadding(dp(18),0,dp(18),dp(10)) })
         status=text("Listo para pruebas").apply { setPadding(dp(18),dp(4),dp(18),dp(8)); setTextColor(accent) }; root.addView(status)
         page=LinearLayout(this).apply { orientation=1; setPadding(dp(14),dp(4),dp(14),dp(14)) }
         root.addView(ScrollView(this).apply { addView(page) },LinearLayout.LayoutParams(-1,0,1f))
@@ -88,17 +161,18 @@ class MainActivity : Activity() {
         slider(vol,"Volumen",0,audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC),audio.getStreamVolume(AudioManager.STREAM_MUSIC)){audio.setStreamVolume(AudioManager.STREAM_MUSIC,it,0)}
         val dsp=section("02  /  Motor DSP")
         dsp.addView(text("Sesión 0 = mezcla global experimental. Prueba con volumen bajo. Los efectos pueden no afectar otras apps."))
-        val input=EditText(this).apply { inputType=2; setText("0"); setTextColor(Color.WHITE); hint="ID de sesión" }; dsp.addView(input)
-        button(dsp,"Aplicar sesión / liberar efectos"){releaseAll(); session=input.text.toString().toInt(); require(session>=0); report.put("session",session)}
+        sessionInput=EditText(this).apply { inputType=2; setText("0"); setTextColor(Color.WHITE); hint="ID de sesión" }; dsp.addView(sessionInput)
+        Shizuku.addRequestPermissionResultListener(permissionListener)
+        button(dsp,"Detectar automáticamente con Shizuku"){ require(Shizuku.pingBinder()){"Inicia Shizuku primero"}; auto=true; if(Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED) Shizuku.bindUserService(args,connection) else Shizuku.requestPermission(3) }
+        button(dsp,"Detener detección automática"){auto=false}
+        handler.post(tick)
+        button(dsp,"Aplicar sesión / liberar efectos"){auto=false; val selected=sessionInput.text.toString().toInt(); require(selected>=0); session=selected; activateEq()}
         val eqBox=section("03  /  Ecualizador")
-        val bands=LinearLayout(this).apply{orientation=1}; 
-        button(eqBox,"Activar EQ / detectar bandas"){
-            eq?.release(); eq=Equalizer(0,session); val e=eq!!; e.enabled=true; record("Equalizer",e)
-            bands.removeAllViews(); val range=e.bandLevelRange
-            for(i in 0 until e.numberOfBands.toInt()){val b=i.toShort(); slider(bands,"${e.getCenterFreq(b)/1000} Hz (mB)",range[0].toInt(),range[1].toInt(),e.getBandLevel(b).toInt()){v-> e.setBandLevel(b,v.toShort()); record("Equalizer",e)}}
-        }
-        eqBox.addView(bands)
-        button(eqBox,"Desactivar EQ"){eq?.let{it.enabled=false;record("Equalizer",it)}}
+        bandBox=LinearLayout(this).apply{orientation=1}
+        button(eqBox,"Activar EQ / detectar bandas"){activateEq()}
+        eqBox.addView(bandBox)
+        for(name in listOf("Plano","Graves","Vocal","Claridad")) button(eqBox,name){preset(name)}
+        button(eqBox,"Desactivar EQ"){auto=false;releaseAll()}
         val extra=section("04  /  Graves y ganancia")
         button(extra,"Activar Bass Boost"){bass?.release();bass=BassBoost(0,session);bass!!.enabled=true;record("BassBoost",bass!!)}
         slider(extra,"Graves",0,1000,0){v->val e=bass?:error("Activa Bass Boost primero");e.setStrength(v.toShort());record("BassBoost",e)}
@@ -107,7 +181,7 @@ class MainActivity : Activity() {
         button(extra,"Probar Dynamics Processing"){dynamics?.release();dynamics=DynamicsProcessing(0,session,null);dynamics!!.enabled=true;record("Dynamics",dynamics!!)}
         button(extra,"Activar virtualización"){virtualizer?.release();virtualizer=Virtualizer(0,session);virtualizer!!.enabled=true;record("Virtualizer",virtualizer!!)}
         slider(extra,"Virtualización",0,1000,0){v->val e=virtualizer?:error("Activa virtualización primero");e.setStrength(v.toShort());record("Virtualizer",e)}
-        button(extra,"Desactivar y liberar todos los efectos"){releaseAll();report.put("released",true)}
+        button(extra,"Desactivar y liberar todos los efectos"){releaseAll();auto=false;report.put("released",true)}
         val bt=section("05  /  Bluetooth Explorer")
         button(bt,"Permitir Bluetooth"){if(Build.VERSION.SDK_INT>=31)requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT),1)}
         button(bt,"Dispositivos y UUID"){report.put("devices",JSONArray(adapter?.bondedDevices.orEmpty().filter{it.name?.contains("JLab",true)==true}.map{JSONObject().put("name",it.name).put("type",it.type).put("uuids",JSONArray(it.uuids?.map{u->u.toString()}?:emptyList<String>()))}))}
@@ -121,5 +195,5 @@ class MainActivity : Activity() {
         render()
     }
     private fun render(){report.put("volume",audio.getStreamVolume(AudioManager.STREAM_MUSIC)).put("maxVolume",audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)).put("dspTests",effects);if(::output.isInitialized)output.text=report.toString(2)}
-    override fun onDestroy(){releaseAll();unregisterReceiver(receiver);super.onDestroy()}
+    override fun onDestroy(){auto=false;handler.removeCallbacks(tick);Shizuku.removeRequestPermissionResultListener(permissionListener);runCatching { Shizuku.unbindUserService(args,connection,true) };releaseAll();unregisterReceiver(receiver);super.onDestroy()}
 }
