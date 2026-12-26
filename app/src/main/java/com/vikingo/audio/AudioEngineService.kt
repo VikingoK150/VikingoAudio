@@ -29,7 +29,7 @@ class AudioEngineService : Service() {
         }
         val d=advanced!!
         for(ch in 0 until d.channelCount){
-            d.setInputGainByChannelIndex(ch,prefs.getInt("advanced_preamp",-300)/100f)
+            d.setInputGainbyChannel(ch,prefs.getInt("advanced_preamp",-300)/100f)
             advancedFreqs.forEachIndexed{i,hz->val b=d.getPreEqBandByChannelIndex(ch,i);b.isEnabled=true;b.cutoffFrequency=listOf(44f,89f,177f,354f,707f,1414f,2828f,5657f,11314f,20000f)[i];b.gain=prefs.getInt("adv_"+hz,0)/100f;d.setPreEqBandByChannelIndex(ch,i,b)}
         }
         d.enabled=prefs.getBoolean("enabled",true)
